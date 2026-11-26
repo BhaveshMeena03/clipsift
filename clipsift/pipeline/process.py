@@ -4,6 +4,7 @@ import bisect
 import logging
 import os
 import time
+from itertools import pairwise
 from pathlib import Path
 
 from rapidfuzz import fuzz
@@ -13,7 +14,7 @@ from .. import models
 from ..analysis import asr
 from ..analysis.audio_scan import run_audio_scan
 from ..analysis.candidates import find_candidates, quiet_windows
-from ..analysis.visual_scan import OcrEngine, hud_config, run_visual_scan, scan_range
+from ..analysis.visual_scan import OcrEngine, piece_tag, run_visual_scan, scan_span
 from ..detect import gsi
 from ..detect.games import game
 from ..detect.hud import kill_distance, row_key, same_distance, victim_key, victim_name_key, victimless
@@ -26,6 +27,7 @@ from ..util import atomic_write_json, file_fingerprint, read_json
 from . import verify
 from .chunks import has_speech, plan_chunks, stitch
 from .context import JobContext, stage_dir
+from .layouts import layout_plan, scan_pieces
 from .proxies import make_proxy
 
 log = logging.getLogger(__name__)
@@ -215,22 +217,25 @@ def run_process(ctx: JobContext) -> dict:
     # visual scan
     ctx.check()
     ctx.progress("visual_scan", 0.0, "Scanning video")
-    layout = db.one("SELECT * FROM layouts WHERE id=?", (src.get("layout_id"),)) if src.get("layout_id") else None
-    layout_data = (layout or {}).get("data") or {}
-    regions = {"facecam": layout_data.get("facecam") if info.orientation == "horizontal" else None,
-               "gameplay": layout_data.get("gameplay") if info.orientation == "horizontal" else None}
     game_id = src.get("game") or "generic"
-    hud_cfg = hud_config(game_id, layout_data) if info.orientation == "horizontal" else {}
+    # one piece per stretch read with the same boxes; more than one when the layout switches mid-recording
+    pieces = scan_pieces(layout_plan(db, src), game_id, info.orientation == "horizontal")
     names = [n for n in (st.get("ingame_names") or []) if n] + list(game(game_id).get("self_names", []))
     vmode = opts.get("visual_scan") or "auto"
     visual = None
     ocr = None
-    if hud_cfg:
+    if any(p["hud"] for p in pieces):
         try:
             ocr = OcrEngine()
         except Exception as e:
             ctx.note(f"On-screen text reader unavailable ({e}); kill feed reading is off.")
-            hud_cfg = {}
+            for p in pieces:
+                p["hud"] = {}
+    if len(pieces) > 1:
+        ctx.note(f"The layout switches {len(pieces) - 1} time(s) during this recording.")
+    # the first piece is in the cache key so existing scans stay valid; later pieces name their own block files
+    regions, hud_cfg = pieces[0]["regions"], pieces[0]["hud"]
+    face_breaks = [p["start"] for q, p in pairwise(pieces) if p["regions"]["facecam"] != q["regions"]["facecam"]]
     if vmode != "off":
         kf = keyframe_interval(path)
         if vmode == "keyframes" or (vmode == "auto" and kf is not None and kf <= 2.5):
@@ -239,8 +244,8 @@ def run_process(ctx: JobContext) -> dict:
             fps, kfo, how = 1.0, False, "1 frame per second"
         vdir = stage_dir(work, "visual", {"fp": fp, "fps": fps, "kfo": kfo, "regions": regions, "hud": hud_cfg,
                                           "names": names, "game": game_id, **scan_rules(game_id)})
-        visual = run_visual_scan(path, info.duration, vdir, fps=fps, keyframes_only=kfo, regions=regions,
-                                 hud_cfg=hud_cfg, ocr=ocr, names=names, game_id=game_id, cancel=ctx.cancelled,
+        visual = run_visual_scan(path, info.duration, vdir, fps=fps, keyframes_only=kfo, pieces=pieces, ocr=ocr,
+                                 names=names, game_id=game_id, cancel=ctx.cancelled,
                                  on_progress=lambda p: ctx.progress("visual_scan", p, f"Scanning video, {how}"))
     ctx.progress("visual_scan", 1.0)
 
@@ -258,7 +263,7 @@ def run_process(ctx: JobContext) -> dict:
     prefs = preferences(st)
     seeds = find_candidates(info.duration, audio, transcript, visual, events, game_id=game_id,
                             max_candidates=max_c, min_len=min_len, max_len=max_len, prefs=prefs,
-                            orientation=info.orientation, seed_factor=1.5)
+                            orientation=info.orientation, seed_factor=1.5, face_breaks=face_breaks)
     ctx.progress("candidates", 1.0)
 
     # expensive visual pass on candidate windows plus quiet stretches
@@ -276,11 +281,11 @@ def run_process(ctx: JobContext) -> dict:
         done = 0.0
         for a, b in windows:
             ctx.check()
-            f = ddir / f"w_{int(a * 10)}_{int(b * 10)}.json"
+            f = ddir / f"w_{int(a * 10)}_{int(b * 10)}{piece_tag(a, b, pieces)}.json"
             data = read_json(f)
             if data is None:
-                data = scan_range(path, a, b, fps=2.0, keyframes_only=False, regions=regions, hud_cfg=hud_cfg,
-                                  ocr=ocr, names=names, game_id=game_id, cancel=ctx.cancelled)
+                data = scan_span(path, a, b, pieces=pieces, fps=2.0, keyframes_only=False, ocr=ocr, names=names,
+                                 game_id=game_id, cancel=ctx.cancelled)
                 atomic_write_json(f, data)
             detail_events += data["events"]
             for k in detail_vis:
@@ -294,7 +299,7 @@ def run_process(ctx: JobContext) -> dict:
 
     final = find_candidates(info.duration, audio, transcript, merged_vis, all_events, game_id=game_id,
                             max_candidates=max_c, min_len=min_len, max_len=max_len, prefs=prefs,
-                            orientation=info.orientation)
+                            orientation=info.orientation, face_breaks=face_breaks)
     atomic_write_json(work / "candidates.json", {"candidates": final, "events": all_events,
                                                   "quiet_windows": quiet, "game": game_id})
 

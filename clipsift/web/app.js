@@ -135,7 +135,8 @@ async function viewAdd() {
       <td><select data-game="${s.id}">${games.map((g) => `<option value="${h(g.id)}" ${g.id === s.game ? "selected" : ""}>${h(g.name)}</option>`).join("")}</select></td>
       <td><select data-layout="${s.id}" ${s.orientation === "vertical" ? "disabled title='Vertical clips keep their own composition'" : ""}>
         <option value="">Full frame (no layout)</option>
-        ${layouts.map((l) => `<option value="${h(l.id)}" ${l.id === s.layout_id ? "selected" : ""}>${h(l.name)}</option>`).join("")}</select></td>
+        ${layouts.map((l) => `<option value="${h(l.id)}" ${l.id === s.layout_id ? "selected" : ""}>${h(l.name)}</option>`).join("")}</select>
+        ${(s.layout_changes || []).length ? `<div class="small muted">then ${h(s.layout_changes.length)} switch(es), see Layout</div>` : ""}</td>
       <td><button class="sm" data-tracks="${s.id}">Audio tracks${tracks ? " ✓" : ""}</button></td>
       <td><button class="sm bad" data-remove="${s.id}">Remove</button></td></tr>`;
   }).join("");
@@ -237,8 +238,10 @@ async function viewLayout() {
         <div class="stage" id="stage"><img id="lframe" alt="" draggable="false"></div>
         <div class="row" style="margin-top:8px"><span class="small muted">Frame at</span>
           <input type="range" id="lt" min="0" max="${Math.floor(horiz.find((s) => s.id === ed.src)?.duration || 100)}" value="${h(ed.t)}" class="grow">
-          <span id="ltlabel" class="small mono">${fmtTs(ed.t)}</span></div>
+          <span id="ltlabel" class="small mono">${fmtTs(ed.t)}</span>
+          <input id="ltgo" placeholder="go to h:mm:ss" style="width:110px"></div>
         <p class="small muted">Drag boxes to move, drag the white corner to resize. Regions are saved as fractions of the frame, so they work at any resolution.</p>
+        <div id="lplan" class="card"></div><div id="strip" class="strip"></div>
         <h3>HUD regions for <select id="lgame">${S.games.filter((x) => x.hud_ocr).map((x) => `<option value="${h(x.id)}" ${x.id === ed.game ? "selected" : ""}>${h(x.name)}</option>`).join("")}</select></h3>
         <p class="small muted">Where the kill feed, round banners or money popups appear. These are read with OCR to find quiet skill plays. Game defaults are rough guesses; move them onto the real HUD.</p>
         <div class="row" id="hudbtns"></div>
@@ -263,8 +266,15 @@ async function viewLayout() {
   const loadFrame = () => { if (ed.src) img.src = `/api/sources/${ed.src}/frame?t=${ed.t}&w=1280&_=${Date.now()}`; };
   img.onload = () => { drawRects(); drawVPrev(); };
   loadFrame();
+  const goTo = (t) => {
+    ed.t = Math.max(0, Math.min(+$("#lt").max, Math.round(t)));
+    $("#lt").value = ed.t; $("#ltlabel").textContent = fmtTs(ed.t); loadFrame(); renderPlan();
+  };
+  ed.goTo = goTo;
   $("#lt").oninput = (e) => { ed.t = +e.target.value; $("#ltlabel").textContent = fmtTs(ed.t); };
-  $("#lt").onchange = loadFrame;
+  $("#lt").onchange = () => { loadFrame(); renderPlan(); };
+  $("#ltgo").onchange = (e) => guard(() => { goTo(parseTs(e.target.value)); e.target.value = ""; });
+  renderPlan();
   $("#lsrc").onchange = (e) => { ed.src = +e.target.value; viewLayout(); };
   $("#lgame").onchange = (e) => { ed.game = e.target.value; viewLayout(); };
   $("#lsel").onchange = (e) => {
@@ -281,9 +291,8 @@ async function viewLayout() {
   bind("#lbt", (el) => (ed.data.brand ||= {}).text = el.value);
   bind("#lbc", (el) => (ed.data.brand ||= {}).color = el.value);
   bind("#lbtc", (el) => (ed.data.brand ||= {}).text_color = el.value);
-  const hudDefaults = { cs2: { killfeed: [0.70, 0.05, 0.29, 0.25], banner: [0.25, 0.08, 0.50, 0.26] },
-    valorant: { killfeed: [0.70, 0.07, 0.29, 0.28], banner: [0.25, 0.10, 0.50, 0.28] },
-    rocket_league: { banner: [0.20, 0.12, 0.60, 0.40] }, wardogs: { killfeed: [0.70, 0.05, 0.29, 0.25], reward: [0.33, 0.30, 0.34, 0.30] } };
+  // the game's default boxes come from the server, the same ones the video scan falls back to
+  const hudDefaults = Object.fromEntries(S.games.map((x) => [x.id, x.hud || {}]));
   const regs = (ed.data.hud_regions ||= {});
   regs[ed.game] ||= structuredClone(hudDefaults[ed.game] || {});
   $("#hudbtns").innerHTML = Object.keys(hudDefaults[ed.game] || {}).map((k) =>
@@ -309,14 +318,94 @@ async function viewLayout() {
     const saved = ed.id ? await api(`/api/layouts/${ed.id}`, { method: "PUT", body }) : await api("/api/layouts", { method: "POST", body });
     ed.id = saved.id; ed.name = saved.name;
     S.layouts = await api("/api/layouts");
-    if (ed.src) await api(`/api/sources/${ed.src}`, { method: "PATCH", body: { layout_id: saved.id } });
-    toast("Layout saved"); viewLayout();
+    const src = S.sources.find((s) => s.id === ed.src);
+    const switches = src?.layout_changes || [];
+    const used = src && (src.layout_id === saved.id || switches.some((c) => c.layout_id === saved.id));
+    // with switches, where each layout is used is set in the list, not by saving
+    if (src && !used && !switches.length) await api(`/api/sources/${ed.src}`, { method: "PATCH", body: { layout_id: saved.id } });
+    toast(src && !used && switches.length ? "Layout saved. Choose where this recording uses it under Layouts in this recording." : "Layout saved");
+    viewLayout();
   });
   if ($("#ldel")) $("#ldel").onclick = () => guard(async () => {
     if (!confirm("Delete this layout?")) return;
     await api(`/api/layouts/${ed.id}`, { method: "DELETE" });
     S.layouts = await api("/api/layouts"); S.layoutEd = null; viewLayout();
   });
+}
+
+// a recording starts with its layout and can switch at set times (a facecam moved mid-stream)
+function layoutAt(src, t) {
+  let lid = src.layout_id ?? null;
+  for (const c of src.layout_changes || []) if (c.t <= t) lid = c.layout_id;
+  return lid;
+}
+const layoutName = (lid) => S.layouts.find((l) => l.id === lid)?.name || "Full frame (no layout)";
+
+function renderPlan() {
+  const box = $("#lplan"), ed = S.layoutEd, src = S.sources.find((s) => s.id === ed.src);
+  if (!box) return;
+  if (!src) { box.style.display = "none"; return; }
+  const ch = src.layout_changes || [], here = layoutAt(src, ed.t);
+  const opts = (sel) => `<option value="">Full frame (no layout)</option>` +
+    S.layouts.map((l) => `<option value="${h(l.id)}" ${l.id === sel ? "selected" : ""}>${h(l.name)}</option>`).join("");
+  box.innerHTML = `<h3 style="margin-top:0">Layouts in this recording</h3>
+    <p class="small muted">If the facecam or HUD moved during the stream, switch layouts at the moment it moved. Each clip uses the layout that covers most of it. Re-process the recording after changing this so the video scan reads the right boxes.</p>
+    <table class="small"><tr><td>From 0:00</td><td><select data-pbase>${opts(src.layout_id ?? null)}</select></td><td></td></tr>
+    ${ch.map((c, i) => `<tr><td>From <input data-pt="${i}" value="${h(fmtTs(c.t))}" style="width:90px"></td>
+      <td><select data-pl="${i}">${opts(c.layout_id)}</select></td>
+      <td><button class="sm" data-pshow="${i}">Show</button> <button class="sm bad" data-pdel="${i}" title="Remove this switch">✕</button></td></tr>`).join("")}</table>
+    <div class="row small" style="margin-top:8px">The frame shown (${h(fmtTs(ed.t))}) uses <b>${h(layoutName(here))}</b>.
+      ${here != null && here !== ed.id ? `<button class="sm" id="pedit">Edit that layout</button>` : ""}</div>
+    <div class="row" style="margin-top:6px"><button class="sm" id="padd" ${ed.t > 0 ? "" : "disabled"}>+ Switch layout from ${h(fmtTs(ed.t))}</button>
+      <button class="sm" id="pstrip">Check frames across the stream</button></div>`;
+  const save = (changes) => guard(async () => {
+    const s = await api(`/api/sources/${src.id}`, { method: "PATCH", body: { layout_changes: changes } });
+    Object.assign(src, { layout_changes: s.layout_changes });
+    renderPlan(); toast("Saved. Re-process the recording to use it.");
+  });
+  const edit = (lid) => {
+    const l = S.layouts.find((x) => x.id === lid);
+    if (l) { Object.assign(ed, { id: l.id, data: structuredClone(l.data), name: l.name }); viewLayout(); }
+  };
+  $("[data-pbase]", box).onchange = (e) => guard(async () => {
+    await api(`/api/sources/${src.id}`, { method: "PATCH", body: { layout_id: e.target.value ? +e.target.value : null } });
+    src.layout_id = e.target.value ? +e.target.value : null; renderPlan(); toast("Saved. Re-process the recording to use it.");
+  });
+  $$("[data-pt]", box).forEach((el) => el.onchange = () => guard(() =>
+    save(ch.map((c, i) => i === +el.dataset.pt ? { ...c, t: parseTs(el.value) } : c))));
+  $$("[data-pl]", box).forEach((el) => el.onchange = () =>
+    save(ch.map((c, i) => i === +el.dataset.pl ? { ...c, layout_id: el.value ? +el.value : null } : c)));
+  $$("[data-pdel]", box).forEach((el) => el.onclick = () => save(ch.filter((_, i) => i !== +el.dataset.pdel)));
+  $$("[data-pshow]", box).forEach((el) => el.onclick = () => {
+    const c = ch[+el.dataset.pshow];
+    ed.t = Math.round(c.t + 1);
+    if (c.layout_id != null) edit(c.layout_id); else ed.goTo(ed.t);
+  });
+  if ($("#pedit", box)) $("#pedit", box).onclick = () => edit(here);
+  $("#padd", box).onclick = () => guard(async () => {
+    // start from a copy of the boxes on screen, then move them to where things are now
+    if (!(ed.t > 0 && ed.t < (+src.duration || 0))) throw new Error("Pick a time inside the recording first.");
+    const base =`${(ed.name || "Layout").replace(/ from \d[\d:]*$/, "")} from ${fmtTs(ed.t)}`;
+    let name = base;
+    for (let n = 2; S.layouts.some((l) => l.name === name); n++) name = `${base} (${n})`;
+    const made = await api("/api/layouts", { method: "POST", body: { name, data: ed.data } });
+    S.layouts = await api("/api/layouts");
+    const s = await api(`/api/sources/${src.id}`, { method: "PATCH",
+      body: { layout_changes: [...ch.filter((c) => Math.abs(c.t - ed.t) >= 1), { t: ed.t, layout_id: made.id }] } });
+    src.layout_changes = s.layout_changes;
+    Object.assign(ed, { id: made.id, data: structuredClone(made.data), name: made.name });
+    toast("New layout for this part of the stream. Move the boxes to where they are now, then save."); viewLayout();
+  });
+  $("#pstrip", box).onclick = () => {
+    const n = 8, dur = +src.duration || 0;
+    $("#strip").innerHTML = Array.from({ length: n }, (_, i) => {
+      const t = Math.round(dur * (i + 0.5) / n), fc = S.layouts.find((l) => l.id === layoutAt(src, t))?.data?.facecam;
+      return `<div class="thumb" data-st="${t}" title="Show this frame"><img alt="" src="/api/sources/${src.id}/frame?t=${t}&w=320">
+        ${fc ? `<div class="fc" style="left:${fc[0] * 100}%;top:${fc[1] * 100}%;width:${fc[2] * 100}%;height:${fc[3] * 100}%"></div>` : ""}
+        <span>${h(fmtTs(t))}</span></div>`;
+    }).join("");
+    $$("[data-st]").forEach((el) => el.onclick = () => ed.goTo(+el.dataset.st));
+  };
 }
 
 function editableRects() {
@@ -506,6 +595,7 @@ function renderEditor() {
         <div id="pstatus" class="small muted" style="margin-top:6px"></div>
         <div class="row" style="margin-top:8px"><button class="primary" id="eprev">Render vertical preview</button>
           <span class="small muted">Low-res preview with your layout, captions and hook.</span></div>
+        ${c.layout?.note ? `<div class="warnbox" style="margin-top:8px">The layout switches inside this clip (at ${h(c.layout.note.switch_at.map(fmtTs).join(", "))}). The whole clip uses ${h(c.layout.note.used)}; trim it to one side of the switch if that looks wrong.</div>` : ""}
         <h3>Evidence</h3>
         <div class="small">${(c.evidence || []).map((x) => `<div><span class="tier ${x.tier}">${x.tier}</span>${h(x.label)} <span class="muted">${fmtTs(x.t)}</span></div>`).join("") || "none"}</div>
         <p class="small muted">observed = measured or read from the screen · model = a model's output with its own uncertainty · inferred = our interpretation</p>

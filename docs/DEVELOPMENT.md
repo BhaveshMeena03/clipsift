@@ -10,7 +10,7 @@ A local Windows app for the fortysevenfrags channel (CS2, Valorant, Dota 2, Rock
 
 | Area | State |
 |---|---|
-| Milestones 1 to 5 (pipeline, eval harness, YouTube + long streams + resume, review/edit/export UI, references) | Built. 266 tests pass on macOS (Apple M3 Pro, CPU only); 332 pass on Windows (RTX 4070 Ti) |
+| Milestones 1 to 5 (pipeline, eval harness, YouTube + long streams + resume, review/edit/export UI, references) | Built. 266 tests pass on macOS (Apple M3 Pro, CPU only); 344 pass on Windows (RTX 4070 Ti) |
 | Windows install, CUDA speech, NVENC export | **Verified on Windows** (RTX 4070 Ti PC, 19 Nov 2026): `Install.bat` finished, hinglish-apex loads and transcribes on the GPU in float16, NVENC passes its test encode. A friend's RTX 4060 PC is next |
 | AMD AMF and Intel QSV export | Written and unit-tested with simulated hardware only; not run on a real AMD or Intel PC |
 | Detection quality on real streams | Top picks of three real streams (Valorant, CS2, Wardogs) checked by eye against the footage, 19 Nov 2026. Not yet scored on a labelled real stream |
@@ -101,6 +101,9 @@ The tests find ffmpeg and the models in `data\` by themselves. Speech tests make
 - **Banners can name someone else.** CS2's round end panel shows the MVP of either team; `banner_needs_name` makes such a banner count only with your name in it.
 - **"bhai" and "yaar" are not funny cues.** They were 320 of 332 funny cue lines on three real Hinglish streams and filled the funny picks with callouts.
 - **The scan caches include the in-game names and layout boxes,** so changing either re-runs the whole video scan. Rules that change what a scan reads go into the cache key through `scan_rules()`, only for the games they apply to.
+- **Layout switches keep old scans.** The first layout's boxes stay in the cache key; a 30 min scan block or a closer-look window that a later layout touches gets its own file name (`piece_tag()`). A recording without switches keeps the same cache as before, and a switch late in a stream rescans only the blocks from it on.
+- **Facecam spikes are measured against each facecam box's own normal level** (`face_breaks`). After the Wardogs switch to a bigger, closer box his normal movement doubled (median 1.92 to 3.67), and against one baseline 23% of every second after it counted as a spike.
+- **The Layout screen gets default HUD boxes from `/api/games`.** It used to keep its own copy, which went stale when the scan defaults were measured, and a new layout saved that stale copy over them.
 
 ## Next steps, in order
 
@@ -112,5 +115,5 @@ The tests find ffmpeg and the models in `data\` by themselves. Speech tests make
 6. Done for Valorant, CS2 and Wardogs (19 Nov 2026), measured on one real 1080p stream each. Other games still use guesses.
 7. Set up the CS2 game event feed (Settings > Live game events) before a stream, then process that stream and check the events line up.
 8. Install on the friend's RTX 4060 PC.
-9. Layouts that change during a recording: the Wardogs test stream moved the facecam from bottom right to top left at about 3:00:00. Exports after the move crop the game HUD as the facecam, and the facecam movement signal reads the HUD.
+9. Done (19 Nov 2026): layouts can switch at set times during a recording (Layout screen, "Layouts in this recording"). Checked on the Wardogs test stream, whose facecam moved from bottom right to top left at 2:57:13 to 2:57:30.
 10. The `hwaccel_decode` setting is not used: the video scan, most of the processing time, decodes on the CPU.

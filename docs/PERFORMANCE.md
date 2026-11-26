@@ -27,6 +27,7 @@ Three real 1080p60 YouTube streams with Hinglish talk and kill feed OCR on. Thei
 - The closer look costs about 14 minutes whatever the length, since it covers a capped number of stretches.
 - A 9 hour stream: about 2.5 hours for a game like Wardogs, about 4 hours for Valorant or CS2.
 - Processing a stream again reuses every scan, unless the in-game names or the layout boxes changed: then the video scan and the closer look run again in full.
+- Adding a layout switch rescans only from the half hour that holds it. Wardogs with a switch at 2:57:30: 17 min instead of 74. Re-ranking with nothing changed: under 2 min.
 - The `hwaccel_decode` setting is not used yet: the video scan decodes on the CPU.
 
 ## Not measured: RTX 4060 PC

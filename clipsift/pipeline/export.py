@@ -9,6 +9,7 @@ from ..render.render import RenderSpec, render
 from ..text.captions import build_lines, display_text, word_times_for_line
 from ..text.profanity import Profanity, mute_spans
 from ..util import fmt_ts, read_json, safe_filename, stable_hash, unique_path
+from .layouts import layout_for_clip, layout_plan
 
 log = logging.getLogger(__name__)
 
@@ -80,10 +81,8 @@ def build_spec(db, paths, settings: dict, cand_id: int, preview: bool) -> tuple[
     e = cand.get("edit") or {}
     layout = dict(DEFAULT_LAYOUT)
     layout["brand"] = dict(DEFAULT_LAYOUT["brand"], text=settings.get("creator_name") or "")
-    if src.get("layout_id"):
-        row = db.one("SELECT * FROM layouts WHERE id=?", (src["layout_id"],))
-        if row:
-            layout.update(row["data"] or {})
+    span, _note = layout_for_clip(layout_plan(db, src), *clip_bounds(cand))
+    layout.update(span["data"])
     for k in ("gameplay_mode", "pan", "facecam_h"):
         if e.get(k) is not None:
             layout[k] = e[k]

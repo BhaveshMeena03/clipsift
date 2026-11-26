@@ -7,7 +7,7 @@ import numpy as np
 from ..detect import hud
 from ..detect.games import game
 from ..media.frames import iter_frames
-from ..util import atomic_write_json, read_json
+from ..util import atomic_write_json, read_json, stable_hash
 
 log = logging.getLogger(__name__)
 
@@ -131,23 +131,58 @@ def scan_range(path: Path, start: float, end: float, *, fps: float | None, keyfr
     return out
 
 
-def run_visual_scan(path: Path, duration: float, out_dir: Path, *, fps, keyframes_only, regions, hud_cfg, ocr,
+KEYS = ("t", "motion", "bright", "cut", "face", "gp", "events")
+
+
+def scan_span(path: Path, start: float, end: float, *, pieces: list[dict], cancel=None, on_progress=None,
+              **kw) -> dict:
+    """scan_range over [start, end], reading each layout piece with its own boxes."""
+    parts = [p for p in pieces if p["end"] > start and p["start"] <= end] or pieces[:1]
+    out: dict = {k: [] for k in KEYS}
+    span = max(1e-6, end - start)
+    for i, p in enumerate(parts):
+        a = max(start, p["start"])
+        b = min(end, p["end"] - 1e-3) if i < len(parts) - 1 else end
+
+        def prog(f, a=a, b=b):
+            if on_progress:
+                on_progress(min(1.0, (a - start + f * (b - a)) / span))
+        data = scan_range(path, a, b, regions=p["regions"], hud_cfg=p["hud"], cancel=cancel, on_progress=prog, **kw)
+        for k in KEYS:
+            out[k].extend(data.get(k, []))
+    return out
+
+
+def piece_tag(start: float, end: float, pieces: list[dict]) -> str:
+    """Cache file suffix: empty when the stretch reads like the first layout, so old caches stay valid."""
+    inside = [p for p in pieces if p["end"] > start and p["start"] < end]
+    base = pieces[0]
+    if all(p["regions"] == base["regions"] and p["hud"] == base["hud"] for p in inside):
+        return ""
+    return "_" + stable_hash([[round(max(start, p["start"]), 2), round(min(end, p["end"]), 2), p["regions"], p["hud"]]
+                              for p in inside])[:12]
+
+
+def run_visual_scan(path: Path, duration: float, out_dir: Path, *, fps, keyframes_only, pieces, ocr,
                     names, game_id, cancel=None, on_progress=None) -> dict:
     out_dir.mkdir(parents=True, exist_ok=True)
     n_blocks = max(1, int(np.ceil(duration / BLOCK_S)))
-    merged = {"t": [], "motion": [], "bright": [], "cut": [], "face": [], "gp": [], "events": []}
+    merged: dict = {k: [] for k in KEYS}
     for b in range(n_blocks):
         s = b * BLOCK_S
         e = min(duration, s + BLOCK_S)
-        f = out_dir / f"block_{b:04d}.json"
+        f = out_dir / f"block_{b:04d}{piece_tag(s, e, pieces)}.json"
         data = read_json(f)
         if data is None:
+            for old in out_dir.glob(f"block_{b:04d}*.json"):
+                old.unlink(missing_ok=True)  # read with boxes that no longer apply here
+
             def prog(p, b=b):
                 if on_progress:
                     on_progress((b + p) / n_blocks)
-            data = scan_range(path, s, e - 1e-3 if e < duration else e + 1, fps=fps, keyframes_only=keyframes_only,
-                              regions=regions, hud_cfg=hud_cfg, ocr=ocr, names=names, game_id=game_id,
-                              cancel=cancel, on_progress=prog)
+            data = scan_span(path, s, e - 1e-3 if e < duration else e + 1, pieces=pieces, fps=fps,
+                             keyframes_only=keyframes_only, ocr=ocr, names=names, game_id=game_id,
+                             cancel=cancel, on_progress=prog)
             atomic_write_json(f, data)
         for k in merged:
             merged[k].extend(data.get(k, []))

@@ -175,6 +175,42 @@ def test_layout_validation(client):
     assert client.post("/api/layouts", json={"name": "mine", "data": {}}, headers=H).status_code == 409
 
 
+def test_layout_screen_gets_the_same_default_hud_boxes_as_the_scan(client):
+    from clipsift.detect.games import GAMES
+    games = {g["id"]: g for g in client.get("/api/games", headers=H).json()}
+    assert games["wardogs"]["hud"] == {"killfeed": list(GAMES["wardogs"]["killfeed"])}
+    assert games["cs2"]["hud"]["killfeed"] == list(GAMES["cs2"]["killfeed"])
+    assert games["generic"]["hud"] == {} and not games["generic"]["hud_ocr"]
+    js = (WEB / "app.js").read_text(encoding="utf-8")
+    assert "killfeed: [0." not in js  # no second copy of the boxes in the UI to drift
+
+
+def test_layout_switches_are_checked_and_survive_a_deleted_layout(client):
+    db = client.db
+    a = client.post("/api/layouts", json={"name": "a", "data": {}}, headers=H).json()["id"]
+    b = client.post("/api/layouts", json={"name": "b", "data": {}}, headers=H).json()["id"]
+    sid = db.insert("sources", kind="local", path="x.mp4", title="s", duration=600.0, layout_id=a,
+                    created_at=time.time(), updated_at=time.time())
+
+    def patch(changes):
+        return client.patch(f"/api/sources/{sid}", json={"layout_changes": changes}, headers=H)
+    for bad in ("x", [1], [{"t": 0, "layout_id": b}], [{"t": 600, "layout_id": b}], [{"t": 100, "layout_id": 999}],
+                [{"t": 100, "layout_id": True}], [{"t": "100", "layout_id": b}], [{"layout_id": b}],
+                [{"t": 100, "layout_id": b}, {"t": 100.5, "layout_id": a}],
+                [{"t": i + 1, "layout_id": b} for i in range(51)]):
+        assert patch(bad).status_code == 400, bad
+    r = patch([{"t": 400, "layout_id": a}, {"t": 200.123, "layout_id": b, "extra": "dropped"}, {"t": 300, "layout_id": None}])
+    assert r.status_code == 200
+    assert r.json()["layout_changes"] == [{"t": 200.12, "layout_id": b}, {"t": 300.0, "layout_id": None},
+                                          {"t": 400.0, "layout_id": a}]
+    cid = db.insert("candidates", source_id=sid, start=190, end=230, category="skill")
+    assert client.get(f"/api/candidates/{cid}", headers=H).json()["layout"] == {
+        "name": "b", "note": {"switch_at": [200.12], "used": "b"}}
+    client.delete(f"/api/layouts/{b}", headers=H)
+    after = client.get(f"/api/sources/{sid}", headers=H).json()
+    assert after["layout_id"] == a and after["layout_changes"][0] == {"t": 200.12, "layout_id": None}
+
+
 def test_add_missing_and_non_video_files(client, tmp_path):
     txt = tmp_path / "notes.txt"
     txt.write_text("hello")

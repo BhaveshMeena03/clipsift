@@ -85,6 +85,11 @@ th { color: var(--muted); font-weight: 500; font-size: 12px; }
 .rect { position: absolute; border: 2px solid; background: rgba(0,0,0,.08); cursor: move; }
 .rect span { position: absolute; top: -1px; left: -1px; font-size: 11px; padding: 1px 5px; color: #000; font-weight: 600; }
 .rect .h { position: absolute; width: 12px; height: 12px; right: -7px; bottom: -7px; background: #fff; border-radius: 2px; cursor: nwse-resize; }
+.strip { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-top: 8px; }
+.thumb { position: relative; cursor: pointer; border-radius: 4px; overflow: hidden; background: #000; }
+.thumb img { width: 100%; display: block; }
+.thumb .fc { position: absolute; border: 2px solid #4fb3ff; pointer-events: none; }
+.thumb span { position: absolute; left: 4px; bottom: 4px; font-size: 11px; background: rgba(0,0,0,.7); padding: 0 4px; border-radius: 3px; }
 .vprev { width: 100%; aspect-ratio: 9/16; background: #000; border-radius: 6px; }
 .kv { display: grid; grid-template-columns: 140px 1fr; gap: 8px 12px; align-items: center; }
 .empty { padding: 30px; text-align: center; color: var(--muted); border: 1px dashed var(--line); border-radius: var(--radius); }

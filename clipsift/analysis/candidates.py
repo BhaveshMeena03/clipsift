@@ -83,7 +83,8 @@ def _mean(arr: np.ndarray, win: int) -> np.ndarray:
     return _rolling(arr, win, np.mean)
 
 
-def build_features(duration: float, audio: dict, transcript: dict, visual: dict | None, events: list[dict]) -> dict:
+def build_features(duration: float, audio: dict, transcript: dict, visual: dict | None, events: list[dict],
+                   face_breaks=()) -> dict:
     n = max(1, int(math.ceil(duration)))
     f: dict[str, np.ndarray] = {}
     rms_v = _sec_max(np.asarray(audio["rms_voice"], np.float32), n)
@@ -145,13 +146,16 @@ def build_features(duration: float, audio: dict, transcript: dict, visual: dict 
             arr = np.zeros(n, np.float32)
             np.maximum.at(arr, idx, np.asarray(visual[k], np.float32))
             f["vis_" + k] = arr
+    # spikes against each facecam box's own normal level: a bigger or closer box after a layout switch moves more
     face = f["vis_face"]
-    if face.any():
-        nz = face[face > 0]
-        med, mad = float(np.median(nz)), float(np.median(np.abs(nz - np.median(nz)))) + 0.5
-        f["face"] = np.clip((face - med) / (4 * 1.4826 * mad), 0, 1)
-    else:
-        f["face"] = np.zeros(n, np.float32)
+    f["face"] = np.zeros(n, np.float32)
+    bounds = sorted({0, n, *(int(b) for b in face_breaks if 0 < b < n)})
+    for a, b in pairwise(bounds):
+        part = face[a:b]
+        nz = part[part > 0]
+        if len(nz):
+            med, mad = float(np.median(nz)), float(np.median(np.abs(nz - np.median(nz)))) + 0.5
+            f["face"][a:b] = np.clip((part - med) / (4 * 1.4826 * mad), 0, 1)
     f["cutf"] = (f["vis_cut"] > 0.35).astype(np.float32)
 
     # game events
@@ -382,8 +386,9 @@ def evidence_quality(evidence: list[dict]) -> float:
 
 def find_candidates(duration: float, audio: dict, transcript: dict, visual: dict | None, events: list[dict], *,
                     game_id: str, max_candidates: int, min_len: float, max_len: float, prefs: dict | None = None,
-                    orientation: str = "horizontal", seed_factor: float = 1.0) -> list[dict]:
-    f = build_features(duration, audio, transcript, visual, events)
+                    orientation: str = "horizontal", seed_factor: float = 1.0, face_breaks=()) -> list[dict]:
+    """face_breaks: times where the facecam box changes (layout switches)."""
+    f = build_features(duration, audio, transcript, visual, events, face_breaks)
     scores = category_scores(f, game_id)
     prefs = prefs or {}
     cat_w = prefs.get("category_weights") or {}

@@ -246,8 +246,35 @@ def create_app(paths: Paths, port_ref: dict | None = None, token: str | None = N
     @app.delete("/api/layouts/{lid}")
     def delete_layout(lid: int):
         db.execute("UPDATE sources SET layout_id=NULL WHERE layout_id=?", (lid,))
+        for s in db.all("SELECT id, layout_changes_json FROM sources"):
+            if any(c.get("layout_id") == lid for c in s["layout_changes"]):
+                db.update("sources", s["id"], layout_changes_json=[
+                    {**c, "layout_id": None if c.get("layout_id") == lid else c.get("layout_id")}
+                    for c in s["layout_changes"]])
         db.execute("DELETE FROM layouts WHERE id=?", (lid,))
         return {"ok": True}
+
+    def _valid_changes(changes, duration: float) -> list[dict]:
+        """Layout switches: [{t, layout_id}] inside the recording, at least a second apart."""
+        from ..pipeline.layouts import MAX_CHANGES
+        if not isinstance(changes, list) or len(changes) > MAX_CHANGES:
+            raise HTTPException(400, f"layout changes must be a list of at most {MAX_CHANGES}")
+        out = []
+        for c in changes:
+            if not isinstance(c, dict) or not _is_num(c.get("t")):
+                raise HTTPException(400, "each layout change needs a time t in seconds")
+            t = round(float(c["t"]), 2)
+            if not (0 < t < duration):
+                raise HTTPException(400, "a layout change is outside the recording")
+            lid = c.get("layout_id")
+            if lid is not None and (isinstance(lid, bool) or not isinstance(lid, int)
+                                    or not db.one("SELECT id FROM layouts WHERE id=?", (lid,))):
+                raise HTTPException(400, "unknown layout")
+            out.append({"t": t, "layout_id": lid})
+        out.sort(key=lambda c: c["t"])
+        if any(b["t"] - a["t"] < 1 for a, b in zip(out, out[1:], strict=False)):
+            raise HTTPException(400, "two layout changes are less than a second apart")
+        return out
 
     # ---------- sources ----------
 
@@ -344,6 +371,8 @@ def create_app(paths: Paths, port_ref: dict | None = None, token: str | None = N
             if body["layout_id"] is not None and not db.one("SELECT id FROM layouts WHERE id=?", (body["layout_id"],)):
                 raise HTTPException(400, "unknown layout")
             fields["layout_id"] = body["layout_id"]
+        if "layout_changes" in body:
+            fields["layout_changes_json"] = _valid_changes(body["layout_changes"], float(s.get("duration") or 0))
         if "track_roles" in body:
             n = len((s.get("info") or {}).get("audio") or [])
             roles = {str(k): v for k, v in (body["track_roles"] or {}).items()}
@@ -470,6 +499,7 @@ def create_app(paths: Paths, port_ref: dict | None = None, token: str | None = N
     @app.get("/api/candidates/{cid}")
     def candidate(cid: int):
         from ..pipeline.export import auto_insets, candidate_lines
+        from ..pipeline.layouts import layout_for_clip, layout_plan
         c = db.one("SELECT * FROM candidates WHERE id=?", (cid,))
         if not c:
             raise HTTPException(404, "candidate not found")
@@ -487,13 +517,11 @@ def create_app(paths: Paths, port_ref: dict | None = None, token: str | None = N
         c.pop("captions", None)
         src = db.one("SELECT * FROM sources WHERE id=?", (c["source_id"],))
         c["source"] = {k: src.get(k) for k in ("id", "title", "kind", "url", "video_id", "duration", "orientation", "game")}
-        lay = None
-        if src.get("layout_id"):
-            row = db.one("SELECT * FROM layouts WHERE id=?", (src["layout_id"],))
-            lay = row["data"] if row else None
+        span, note = layout_for_clip(layout_plan(db, src), cl["start"], cl["end"])
+        c["layout"] = {"name": span["name"], "note": note}
         info = src.get("info") or {}
-        c["auto_insets"] = auto_insets(c, lay or {}, src, int(info.get("width") or 1920), int(info.get("height") or 1080)) \
-            if src.get("orientation") == "horizontal" else []
+        c["auto_insets"] = auto_insets(c, span["data"], src, int(info.get("width") or 1920),
+                                       int(info.get("height") or 1080)) if src.get("orientation") == "horizontal" else []
         c["preview_ready"] = _preview_path(cid) is not None
         return c
 

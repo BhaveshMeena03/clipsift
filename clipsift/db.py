@@ -6,7 +6,7 @@ from pathlib import Path
 
 from .config import DEFAULT_SETTINGS
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS sources (
   track_roles_json TEXT DEFAULT '{}',
   game TEXT DEFAULT 'generic',
   layout_id INTEGER,
+  layout_changes_json TEXT DEFAULT '[]',  -- [{t, layout_id}]: layout switches during the recording
   options_json TEXT DEFAULT '{}',
   status TEXT DEFAULT 'new',
   error TEXT,
@@ -134,8 +135,8 @@ CREATE INDEX IF NOT EXISTS gev_time ON game_events(t_wall);
 
 JSON_COLS = {"info_json", "track_roles_json", "options_json", "payload_json", "result_json", "evidence_json",
              "features_json", "hooks_json", "captions_json", "edit_json", "data_json", "aliases_json",
-             "params_json", "probe_json"}
-LIST_COLS = {"evidence_json", "hooks_json", "captions_json", "aliases_json"}
+             "params_json", "probe_json", "layout_changes_json"}
+LIST_COLS = {"evidence_json", "hooks_json", "captions_json", "aliases_json", "layout_changes_json"}
 
 DEFAULT_GLOSSARY = [
     ("fortysevenfrags", ["forty seven frags", "47 frags", "fortyseven frags", "forty-seven frags"]),
@@ -193,11 +194,26 @@ class DB:
         if ver > SCHEMA_VERSION:
             raise RuntimeError(f"database is from a newer ClipSift (schema {ver})")
         c.executescript(SCHEMA)
-        if ver < 1:
+        self._add_column(c, "sources", "layout_changes_json", "TEXT DEFAULT '[]'")
+        if ver < SCHEMA_VERSION:
             c.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+        if ver < 1:
             if not c.execute("SELECT 1 FROM glossary LIMIT 1").fetchone():
                 for term, aliases in DEFAULT_GLOSSARY:
                     c.execute("INSERT INTO glossary(term, aliases_json) VALUES (?,?)", (term, json.dumps(aliases)))
+
+    @staticmethod
+    def _add_column(c, table: str, col: str, decl: str) -> None:
+        """For databases from before the column existed. Safe when another process adds it at the same time."""
+        def has():
+            return col in {r[1] for r in c.execute(f"PRAGMA table_info({table})")}
+        if has():
+            return
+        try:
+            c.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
+        except sqlite3.OperationalError:
+            if not has():
+                raise
 
     def execute(self, sql, params=()):
         return self.conn().execute(sql, params)

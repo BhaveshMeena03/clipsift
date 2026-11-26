@@ -80,5 +80,9 @@ def game(gid: str) -> dict:
 
 
 def game_list() -> list[dict]:
-    return [{"id": k, "name": v["name"], "hud_ocr": bool(v.get("killfeed") or v.get("banner") or v.get("reward")),
-             "event_feed": v.get("event_feed")} for k, v in GAMES.items()]
+    """For the UI. "hud" is the default boxes, so the layout screen starts from the same ones the scan uses."""
+    out = []
+    for k, v in GAMES.items():
+        hud = {r: list(v[r]) for r in ("killfeed", "banner", "reward") if v.get(r)}
+        out.append({"id": k, "name": v["name"], "hud_ocr": bool(hud), "hud": hud, "event_feed": v.get("event_feed")})
+    return out

@@ -16,6 +16,7 @@ Pick a horizontal recording, scrub to a frame that shows your HUD, then drag the
 - **Gameplay mode**: Crop (fills the panel, loses the sides), Fit (whole gameplay box, blurred fill), Full frame (nothing cropped).
 - **Insets**: small HUD pieces copied onto every clip. Separately, when a clip's proof (say the kill feed) would be cropped out, it is added as an inset automatically; you can switch that off per clip.
 - Panel heights, branding text and colours. The 9:16 sketch on the right updates live; it is a mock, the real render is the preview in Review.
+- **Layouts in this recording**: if the facecam or HUD moved during the stream, go to the first frame after the move (the time box takes h:mm:ss) and press **Switch layout from** that time. It makes a copy of the boxes on screen as a new layout for the rest of the stream; move the boxes to where things are now and save. **Check frames across the stream** shows eight frames with the facecam box drawn on each, so a move is easy to spot. Each clip uses the layout that covers most of it; Review warns when a clip crosses a switch. Re-process after changing switches; the video scan reuses everything before the half hour where the first switch is.
 
 Vertical recordings ignore layouts: they keep their own composition and only get captions and hook text.
 
